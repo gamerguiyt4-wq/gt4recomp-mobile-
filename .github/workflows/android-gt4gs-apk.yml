@@ -1,0 +1,155 @@
+# Builds libgt4gs.so (the ARMSX2 GS) from the tracked tree and puts it into the published GT4Recomp Android APK.
+#
+# Nothing game-derived is committed or built here: the base APK is downloaded from the upstream release at run time and the
+# result goes to a private DRAFT release of this repository (drafts are visible only to people with write access).
+#
+# The result is signed with a key made by this workflow, NOT the upstream owner's key, so Android refuses it as an update of the
+# upstream APK: uninstall the app first (back up saves and settings). The key is made once and kept in a private draft release,
+# so later builds from this workflow install over each other. Never publish that draft.
+
+name: android-gt4gs-apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repository:
+        description: Repository whose release holds the base APK
+        default: moesuito/gt4recomp-mobile
+      base_tag:
+        description: Release tag of the base APK
+        default: v1.3.0-rc15-mobile
+  push:
+    branches:
+      - fix/armsx2-30fps-present-cap
+    paths:
+      - android/armsx2gs/**
+      - third_party/armsx2/**
+      - .github/workflows/android-gt4gs-apk.yml
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: 26.1.10909125
+  BUILD_TOOLS_VERSION: 35.0.0
+  BASE_REPOSITORY: ${{ inputs.base_repository || 'moesuito/gt4recomp-mobile' }}
+  BASE_TAG: ${{ inputs.base_tag || 'v1.3.0-rc15-mobile' }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the Android NDK and build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build zip unzip
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
+          test -f "$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+
+      - name: Fetch the shader compiler sources
+        run: python3 tools/fetch_armsx2_shader_deps.py
+
+      - name: Build libgt4gs.so
+        run: |
+          set -euo pipefail
+          cmake -S third_party/armsx2/platforms/android/app/src/main/cpp -B build/armsx2-core -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DANDROID=true \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_VULKAN=ON -DUSE_OPENGL=ON -DENABLE_QT_UI=OFF -DENABLE_TESTS=OFF -DENABLE_GSRUNNER=OFF \
+            -DGT4GS_FRONTEND_DIR="$GITHUB_WORKSPACE/android/armsx2gs"
+          cmake --build build/armsx2-core --target gt4gs -j "$(nproc)"
+          LIB="$(find build/armsx2-core -name libgt4gs.so -type f | head -1)"
+          test -n "$LIB"
+          mkdir -p out
+          # Same as android/stage-armsx2gs.cmd: line tables out, symbol table kept.
+          "$ANDROID_SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug -o out/libgt4gs.so "$LIB"
+          # The cap from this branch must be in the library.
+          grep -q "present cap" out/libgt4gs.so
+          ls -l out/libgt4gs.so
+
+      - name: Download the base APK
+        run: |
+          set -euo pipefail
+          mkdir -p base
+          gh release view "$BASE_TAG" -R "$BASE_REPOSITORY" --json assets --jq '.assets[].name' | tee base/assets.txt
+          APKS="$(grep -iE '\.apk$' base/assets.txt || true)"
+          COUNT="$(printf '%s\n' "$APKS" | grep -c . || true)"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No .apk among the assets of $BASE_REPOSITORY $BASE_TAG (listed above)."
+            exit 1
+          elif [ "$COUNT" -gt 1 ]; then
+            APK="$(printf '%s\n' "$APKS" | grep -iE 'arm64|universal' | head -1 || true)"
+            if [ -z "$APK" ]; then
+              echo "::error::More than one .apk and none says arm64 or universal: $APKS"
+              exit 1
+            fi
+          else
+            APK="$APKS"
+          fi
+          echo "Base APK: $APK"
+          gh release download "$BASE_TAG" -R "$BASE_REPOSITORY" --pattern "$APK" --dir base --clobber
+          cp "base/$APK" base/base.apk
+          unzip -l base/base.apk | grep -E 'lib/[^/]+/libgt4gs\.so' || {
+            echo "::error::The base APK has no libgt4gs.so: it does not carry the ARMSX2 GS, so there is nothing to replace."
+            exit 1
+          }
+
+      - name: Replace libgt4gs.so, align and sign
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_SDK/build-tools/$BUILD_TOOLS_VERSION"
+          KEY_RELEASE="signing-key-private-do-not-publish"
+
+          # The signing key lives in a private draft release of this repository, so every build is signed alike.
+          mkdir -p keys
+          RID="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                 --jq ".[] | select(.draft and .name==\"$KEY_RELEASE\") | .id" | head -1)"
+          if [ -n "$RID" ]; then
+            for NAME in gt4.p12 pass.txt; do
+              AID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RID" --jq ".assets[] | select(.name==\"$NAME\") | .id")"
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$AID" > "keys/$NAME"
+            done
+            echo "Using the saved signing key."
+          else
+            openssl rand -hex 16 > keys/pass.txt
+            keytool -genkeypair -keystore keys/gt4.p12 -storetype PKCS12 -alias gt4 -keyalg RSA -keysize 4096 \
+              -validity 10000 -storepass:file keys/pass.txt -keypass:file keys/pass.txt -dname "CN=GT4Recomp fork build"
+            gh release create "signing-key-$GITHUB_RUN_ID" --draft --target "$GITHUB_SHA" --title "$KEY_RELEASE" \
+              --notes "Private signing key of the APKs built by the android-gt4gs-apk workflow. NEVER publish this release." \
+              keys/gt4.p12 keys/pass.txt
+            echo "Made a new signing key and saved it in a private draft release."
+          fi
+
+          rm -rf work && mkdir work
+          cp base/base.apk work/app.apk
+          cd work
+          zip -q -d app.apk 'META-INF/*' || true
+          ABI_DIR="$(unzip -Z1 app.apk | grep -E 'lib/[^/]+/libgt4gs\.so' | head -1 | xargs dirname)"
+          mkdir -p "$ABI_DIR"
+          cp ../out/libgt4gs.so "$ABI_DIR/libgt4gs.so"
+          zip -q -0 app.apk "$ABI_DIR/libgt4gs.so"
+          "$BT/zipalign" -p -f 4 app.apk aligned.apk
+          "$BT/zipalign" -c -p 4 aligned.apk
+          "$BT/apksigner" sign --ks ../keys/gt4.p12 --ks-pass file:../keys/pass.txt --out ../out/GT4Recomp-rc15-30fps-cap.apk aligned.apk
+          "$BT/apksigner" verify --print-certs ../out/GT4Recomp-rc15-30fps-cap.apk
+          cd ..
+          sha256sum out/GT4Recomp-rc15-30fps-cap.apk | tee out/SHA256SUMS
+
+      - name: Publish the APK as a private draft release
+        run: |
+          set -euo pipefail
+          TAG="android-30fps-cap-$GITHUB_RUN_NUMBER"
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "GT4Recomp rc15 with the 30 FPS present cap (test build $GITHUB_RUN_NUMBER)" \
+            --notes "Test build. Base: $BASE_REPOSITORY $BASE_TAG with libgt4gs.so rebuilt from commit $GITHUB_SHA (ARMSX2 GS present cap for the 30 FPS mode). Signed with this repository's own key, not the upstream owner's: uninstall the app before installing, and back up saves and settings first. The log line 'present cap: 30 FPS' in game.log shows the cap is on." \
+            out/GT4Recomp-rc15-30fps-cap.apk out/SHA256SUMS
