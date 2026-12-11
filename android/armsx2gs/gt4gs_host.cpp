@@ -14,6 +14,7 @@
 #include "common/Console.h"
 #include "common/Error.h"
 #include "common/FileSystem.h"
+#include "common/HostSys.h"
 #include "common/MemorySettingsInterface.h"
 #include "common/Path.h"
 #include "common/ProgressCallback.h"
@@ -61,6 +62,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -214,7 +216,27 @@ static bool QueryGlIdentity(std::string *vendor, std::string *renderer, std::str
 }
 #endif
 
+// The launcher's "30 FPS" frame rate row sends GT4_FRAME_SKIP_FORCE=2 (3 is one frame in three, 20 FPS). The game then leaves out
+// the drawing of every other frame, but the guest VBlank grid stays at 60 Hz and every VBlank reaches this GS, so without a cap
+// it presents on each one: the picture changes at 30 per second while the shown rate wanders between 30 and 60. The ARMSX2 GS has
+// a present cap (GSRenderer::VSync, an accumulator pacer that holds the exact average rate and restarts after a hitch) that
+// nothing in this build turned on. Presentation only: the stream, the simulation and the game's own pacing are untouched, and
+// with any other value the cap stays off, as before.
+void ApplyPresentCap() {
+  const char *text = std::getenv("GT4_FRAME_SKIP_FORCE");
+  const int pattern = text != nullptr ? std::atoi(text) : 0;
+  if (pattern != 2 && pattern != 3) {
+    GSSetMaxPresentFps(0, 0);
+    return;
+  }
+  const u32 fps = static_cast<u32>(60 / pattern);
+  const u64 interval = GetTickFrequency() / fps;
+  GSSetMaxPresentFps(fps, interval, fps * 1000u);
+  LogLine("present cap: %u FPS (GT4_FRAME_SKIP_FORCE=%d)", fps, pattern);
+}
+
 void ApplyBaseSettings() {
+  ApplyPresentCap();
   // The Windows launcher's own values for the PCSX2 GS (docs/GS-SETTINGS.md), then the game's session file, then the
   // owner's extra lines.
   s_settings.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::OGL));
