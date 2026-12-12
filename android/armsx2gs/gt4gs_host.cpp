@@ -51,6 +51,11 @@
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/VMManager.h"
 
+#include <dlfcn.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
 #include "gt4gs_api.h"
 #include "gt4gs_queue.h"
 #include "gt4gs_replayer.h"
@@ -93,6 +98,7 @@ std::string s_renderer_name = "OpenGL";
 bool s_log_performance = false;
 
 std::thread s_cpu_thread;
+std::atomic<int> s_cpu_tid{0};  // the thread that runs the stream replayer, for the ADPF session
 std::mutex s_boot_mutex;
 std::condition_variable s_boot_cv;
 bool s_boot_finished = false;
@@ -299,6 +305,7 @@ bool CreateSessionFolders() {
 // Boots the GS-only VM: no BIOS, no disc, no game code -- the CPU provider is the stream replayer, exactly as the
 // Windows gt4-gs frontend does it.
 void CpuThreadMain() {
+  s_cpu_tid.store(static_cast<int>(syscall(SYS_gettid)));
   bool ok = false;
   std::string why = "CPU thread did not start";
   if (VMManager::Internal::CPUThreadInitialize()) {
@@ -651,6 +658,80 @@ std::string Host::TranslatePluralToString(const char *context, const char *msg, 
 }
 
 // --- the C ABI (gt4gs_api.h) -------------------------------------------------------------------------
+
+// Android Performance Hint Manager (ADPF, API 33+). The game's own pacing sleeps the EE thread for the rest of each 1/60 s
+// frame, so Android's governor sees a thread that is often idle and lets the big cores drop to 1.3 to 1.6 GHz; the phone
+// logs showed the speed falling to 77 to 89% in those windows. A hint session tells the OS the threads' real deadline and how
+// long each frame really took (the EE thread's own CPU time, which leaves the sleeps out), so it keeps the clock up. The
+// ARMSX2 tree has the same idea behind its frame limiter, which this build does not run, so it never got any data. Switch it
+// off with `GT4Adpf = false` under [EmuCore/GS] in armsx2-gs-extra.ini. Symbols come from libandroid.so, so older Androids
+// simply skip it.
+namespace adpf {
+constexpr std::int64_t kFrameNs = 16'666'667;
+void *(*get_manager)() = nullptr;
+void *(*create_session)(void *, const int32_t *, size_t, int64_t) = nullptr;
+int (*report_actual)(void *, int64_t) = nullptr;
+void *s_session = nullptr;
+bool s_tried = false;
+std::int64_t s_last_cpu_ns = 0;
+int s_report_failures = 0;
+
+std::int64_t ThreadCpuNs() {
+  timespec ts{};
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+  return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+}
+
+void TryCreateSession() {
+  s_tried = true;
+  if (!s_settings.GetBoolValue("EmuCore/GS", "GT4Adpf", true)) {
+    LogLine("ADPF: off (GT4Adpf = false)");
+    return;
+  }
+  void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+  if (lib != nullptr) {
+    get_manager = reinterpret_cast<decltype(get_manager)>(dlsym(lib, "APerformanceHint_getManager"));
+    create_session = reinterpret_cast<decltype(create_session)>(dlsym(lib, "APerformanceHint_createSession"));
+    report_actual = reinterpret_cast<decltype(report_actual)>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+  }
+  if (get_manager == nullptr || create_session == nullptr || report_actual == nullptr) {
+    LogLine("ADPF: not available on this Android (needs 13+)");
+    return;
+  }
+  void *manager = get_manager();
+  if (manager == nullptr) {
+    LogLine("ADPF: no hint manager");
+    return;
+  }
+  int32_t tids[2];
+  size_t count = 0;
+  tids[count++] = static_cast<int32_t>(syscall(SYS_gettid));  // the EE thread, which calls gt4gs_vsync
+  const int cpu_tid = s_cpu_tid.load();
+  if (cpu_tid > 0) tids[count++] = cpu_tid;
+  s_session = create_session(manager, tids, count, kFrameNs);
+  if (s_session == nullptr) {
+    LogLine("ADPF: session refused");
+    return;
+  }
+  s_last_cpu_ns = ThreadCpuNs();
+  LogLine("ADPF: session ACTIVE over %zu threads, deadline %.2f ms", count, kFrameNs / 1.0e6);
+}
+
+// Called once per guest VSync on the EE thread.
+void FrameDone() {
+  if (!s_tried) TryCreateSession();
+  if (s_session == nullptr) return;
+  const std::int64_t now = ThreadCpuNs();
+  const std::int64_t work = now - s_last_cpu_ns;
+  s_last_cpu_ns = now;
+  // A pause, a load or a first frame is not a frame: do not ask for maximum clocks over it.
+  if (work <= 0 || work > kFrameNs * 4) return;
+  if (report_actual(s_session, work) != 0 && ++s_report_failures == 1) {
+    LogLine("ADPF: the driver rejected a report; the hint may be ignored");
+  }
+}
+}  // namespace adpf
+
 extern "C" {
 
 int gt4gs_start(const Gt4gsStartInfo *info) {
@@ -823,6 +904,7 @@ void gt4gs_privileged(uint32_t address, uint64_t value) {
 
 void gt4gs_vsync(int odd_field) {
   if (s_source == nullptr) return;
+  adpf::FrameDone();
   s_source->PushVsync(odd_field != 0);
 }
 
