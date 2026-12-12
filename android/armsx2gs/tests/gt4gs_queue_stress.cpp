@@ -1,7 +1,6 @@
 // Host stress test of QueueSource (order, record format and content under back-pressure with a slow consumer).
 // Build and run on Linux, no Android needed (add -fsanitize=thread or address for the sanitizer runs):
-//   g++ -std=c++20 -O2 -I android/armsx2gs -I native android/armsx2gs/tests/gt4gs_queue_stress.cpp \
-//       android/armsx2gs/gt4gs_queue.cpp -o queue_stress -lpthread && ./queue_stress
+//   g++ -std=c++20 -O2 -I android/armsx2gs -I native android/armsx2gs/tests/gt4gs_queue_stress.cpp android/armsx2gs/gt4gs_queue.cpp -o queue_stress -lpthread && ./queue_stress
 #include "gt4gs_queue.h"
 #include <thread>
 #include <cstdio>
@@ -20,7 +19,8 @@ int main(){
         auto*h=(const gs_stream::GifPayload*)r.payload;
         if(h->bytes+sizeof(*h)!=r.payload_bytes) bad=true;
         for(uint32_t i=0;i<h->bytes;i++) sumC+=r.payload[sizeof(*h)+i];
-        if(h->path!=1+(n%3)) bad=true; n++;
+        if(h->path!=1+(n%3)) bad=true;
+        n++;
       } else if(r.type==(uint16_t)gs_stream::RecordType::vsync) q.CompleteVsync();
       q.Release();
       if(n%5000==0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
