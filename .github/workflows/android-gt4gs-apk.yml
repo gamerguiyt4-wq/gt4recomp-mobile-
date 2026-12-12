@@ -73,8 +73,8 @@ jobs:
           mkdir -p out
           # Same as android/stage-armsx2gs.cmd: line tables out, symbol table kept.
           "$ANDROID_SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug -o out/libgt4gs.so "$LIB"
-          # The cap from this branch must be in the library.
-          grep -q "present cap" out/libgt4gs.so
+          # The present pacing from this branch must be in the library.
+          grep -q "present pacing" out/libgt4gs.so
           ls -l out/libgt4gs.so
 
       - name: Download the base APK
