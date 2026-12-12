@@ -225,14 +225,17 @@ static bool QueryGlIdentity(std::string *vendor, std::string *renderer, std::str
 void ApplyPresentCap() {
   const char *text = std::getenv("GT4_FRAME_SKIP_FORCE");
   const int pattern = text != nullptr ? std::atoi(text) : 0;
+  GSSetMaxPresentFps(0, 0);
   if (pattern != 2 && pattern != 3) {
-    GSSetMaxPresentFps(0, 0);
+    GSSetManualFrameSkip(0);
     return;
   }
-  const u32 fps = static_cast<u32>(60 / pattern);
-  const u64 interval = GetTickFrequency() / fps;
-  GSSetMaxPresentFps(fps, interval, fps * 1000u);
-  LogLine("present cap: %u FPS (GT4_FRAME_SKIP_FORCE=%d)", fps, pattern);
+  // Present exactly one VSync in every `pattern` (GSRenderer::VSync, the manual frame skip). The first build used the
+  // wall-clock accumulator pacer instead; on this phone it let a late VSync land in the wrong pair and showed frame
+  // times of 17 to 47 ms around a correct 30 FPS average. Counting guest VSyncs keeps the cadence even whenever the game
+  // itself runs at full speed.
+  GSSetManualFrameSkip(static_cast<u32>(pattern - 1));
+  LogLine("present pacing: 1 of every %d guest VSyncs (GT4_FRAME_SKIP_FORCE=%d)", pattern, pattern);
 }
 
 void ApplyBaseSettings() {
