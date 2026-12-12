@@ -24,6 +24,45 @@ QueueSource::QueueSource(std::string serial) : serial_(std::move(serial)), respo
 
 QueueSource::~QueueSource() = default;
 
+std::vector<std::uint8_t> QueueSource::TakeBuffer(std::size_t bytes) {
+  std::vector<std::uint8_t> buffer;
+  {
+    std::lock_guard lock(pool_mutex_);
+    if (!pool_.empty()) {
+      buffer = std::move(pool_.back());
+      pool_.pop_back();
+    }
+  }
+  buffer.resize(bytes);
+  return buffer;
+}
+
+void QueueSource::GiveBuffer(std::vector<std::uint8_t> &&buffer) {
+  if (buffer.capacity() == 0 || buffer.capacity() > kPoolMaxBufferBytes) return;
+  buffer.clear();
+  std::lock_guard lock(pool_mutex_);
+  if (pool_.size() < kPoolBuffers) pool_.push_back(std::move(buffer));
+}
+
+bool QueueSource::PushJob(Job &&job) {
+  bool wake_consumer = false;
+  {
+    std::unique_lock lock(mutex_);
+    if (queued_bytes_ >= kMaxQueuedBytes && !end_of_stream_ && !exited_) {
+      producer_waiting_ = true;
+      space_free_.wait(lock, [&] { return queued_bytes_ < kMaxQueuedBytes || end_of_stream_ || exited_; });
+      producer_waiting_ = false;
+    }
+    if (end_of_stream_ || exited_) return false;
+    job.sequence = ++sequence_;
+    queued_bytes_ += job.payload_bytes;
+    queue_.push_back(std::move(job));
+    wake_consumer = consumer_waiting_;
+  }
+  if (wake_consumer) data_ready_.notify_one();
+  return true;
+}
+
 bool QueueSource::Push(std::uint16_t type, std::uint16_t flags, const void *payload, std::uint32_t bytes) {
   Job job;
   job.type = type;
@@ -33,30 +72,25 @@ bool QueueSource::Push(std::uint16_t type, std::uint16_t flags, const void *payl
     const auto *first = static_cast<const std::uint8_t *>(payload);
     job.payload.assign(first, first + bytes);
   }
-  {
-    std::unique_lock lock(mutex_);
-    space_free_.wait(lock, [&] { return queued_bytes_ < kMaxQueuedBytes || end_of_stream_ || exited_; });
-    if (end_of_stream_ || exited_) return false;
-    job.sequence = ++sequence_;
-    queued_bytes_ += job.payload_bytes;
-    queue_.push_back(std::move(job));
-  }
-  data_ready_.notify_one();
-  return true;
+  return PushJob(std::move(job));
 }
 
 void QueueSource::PushGif(int path, const void *data, std::uint32_t bytes) {
   if (bytes == 0) return;
   // Protocol 6.1: GifPayload followed by the GIF bytes. The game already applied SIGNAL/FINISH/LABEL to its own copy,
-  // as the Windows producer does, so flags stays 0.
-  std::vector<std::uint8_t> payload(sizeof(GifPayload) + bytes);
+  // as the Windows producer does, so flags stays 0. The job is built in place: one buffer, one copy.
   GifPayload header{};
   header.path = static_cast<std::uint8_t>(std::clamp(path, 1, 3));
   header.flags = 0;
   header.bytes = bytes;
-  std::memcpy(payload.data(), &header, sizeof(header));
-  std::memcpy(payload.data() + sizeof(header), data, bytes);
-  Push(static_cast<std::uint16_t>(RecordType::gif), 0, payload.data(), static_cast<std::uint32_t>(payload.size()));
+  Job job;
+  job.type = static_cast<std::uint16_t>(RecordType::gif);
+  job.flags = 0;
+  job.payload_bytes = static_cast<std::uint32_t>(sizeof(GifPayload) + bytes);
+  job.payload = TakeBuffer(job.payload_bytes);
+  std::memcpy(job.payload.data(), &header, sizeof(header));
+  std::memcpy(job.payload.data() + sizeof(header), data, bytes);
+  PushJob(std::move(job));
 }
 
 void QueueSource::PushPrivileged(std::uint32_t address, std::uint64_t value) {
@@ -68,6 +102,7 @@ void QueueSource::PushPrivileged(std::uint32_t address, std::uint64_t value) {
 
 void QueueSource::PushVsync(bool odd_field) {
   std::uint64_t posted = 0;
+  bool wake_consumer = false;
   {
     std::unique_lock lock(mutex_);
     VsyncPayload vsync{};
@@ -83,8 +118,9 @@ void QueueSource::PushVsync(bool odd_field) {
     queued_bytes_ += job.payload_bytes;
     queue_.push_back(std::move(job));
     posted = ++vsyncs_posted_;
+    wake_consumer = consumer_waiting_;
   }
-  data_ready_.notify_one();
+  if (wake_consumer) data_ready_.notify_one();
 
   // Protocol 6.3: after posting VSYNC the producer waits while too many frames are in flight. It is the game's pacing
   // clock: the GS thread bumps vsyncs_done once the frame was handed to presentation.
@@ -181,7 +217,11 @@ void QueueSource::Abort(const std::string &why) {
 Source::NextResult QueueSource::Next(Record &record, std::uint64_t *wait_us) {
   if (wait_us != nullptr) *wait_us = 0;
   std::unique_lock lock(mutex_);
-  data_ready_.wait(lock, [&] { return !queue_.empty() || exited_ || (end_of_stream_ && queue_.empty()); });
+  if (queue_.empty() && !exited_ && !end_of_stream_) {
+    consumer_waiting_ = true;
+    data_ready_.wait(lock, [&] { return !queue_.empty() || exited_ || (end_of_stream_ && queue_.empty()); });
+    consumer_waiting_ = false;
+  }
   if (queue_.empty()) {
     if (!error_.empty()) return NextResult::Failed;
     return NextResult::End;
@@ -198,11 +238,16 @@ Source::NextResult QueueSource::Next(Record &record, std::uint64_t *wait_us) {
 }
 
 void QueueSource::Release() {
+  std::vector<std::uint8_t> spent;
+  bool wake_producer = false;
   {
     std::lock_guard lock(mutex_);
+    spent = std::move(current_.payload);
     current_ = {};
+    wake_producer = producer_waiting_;
   }
-  space_free_.notify_all();
+  GiveBuffer(std::move(spent));
+  if (wake_producer) space_free_.notify_all();
 }
 
 void QueueSource::CompleteVsync() {
