@@ -104,6 +104,16 @@ jobs:
             exit 1
           }
 
+      - name: Inspect the base APK (diagnostic)
+        run: |
+          set -uo pipefail
+          BT="$ANDROID_SDK/build-tools/$BUILD_TOOLS_VERSION"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml base/base.apk | grep -iE "extractNativeLibs|useEmbeddedDex|minSdk|targetSdk|package=|android:name.*(application|Application)" | head -12 || true
+          echo "--- native libraries (method column: Stored = mapped from the APK, Defl = compressed)"
+          unzip -v base/base.apk | grep -E "lib/arm64-v8a/" | awk '{print $2, $3, $8}' | head -40
+          echo "--- the hook libraries of libadrenotools, if present"
+          unzip -l base/base.apk | grep -iE "hook|adreno|linkernsbypass|malisx2|vulkan" || echo "none"
+
       - name: Replace libgt4gs.so, align and sign
         run: |
           set -euo pipefail
