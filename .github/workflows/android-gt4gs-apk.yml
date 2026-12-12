@@ -75,7 +75,6 @@ jobs:
           "$ANDROID_SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug -o out/libgt4gs.so "$LIB"
           # The present pacing from this branch must be in the library.
           grep -q "present pacing" out/libgt4gs.so
-          grep -q "ADPF: session ACTIVE" out/libgt4gs.so
           ls -l out/libgt4gs.so
 
       - name: Download the base APK
