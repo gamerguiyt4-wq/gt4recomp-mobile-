@@ -14,6 +14,7 @@
 #include "common/Console.h"
 #include "common/Error.h"
 #include "common/FileSystem.h"
+#include "common/HostSys.h"
 #include "common/MemorySettingsInterface.h"
 #include "common/Path.h"
 #include "common/ProgressCallback.h"
@@ -61,6 +62,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -214,7 +216,29 @@ static bool QueryGlIdentity(std::string *vendor, std::string *renderer, std::str
 }
 #endif
 
+// The launcher's "30 FPS" frame rate row sends GT4_FRAME_SKIP_FORCE=2 (3 is one frame in three, 20 FPS). The game then leaves out
+// the drawing of every other frame, but the guest VBlank grid stays at 60 Hz and every VBlank reaches this GS, so without a limit
+// it presents on each one: the picture changes at 30 per second while the shown rate wanders between 30 and 60. This build asks the
+// ARMSX2 GS for its manual frame skip, which presents one VSync in every N (GSRenderer::VSync). Presentation only: the stream, the
+// simulation and the game's own pacing are untouched, and with any other value nothing is skipped, as before.
+void ApplyPresentCap() {
+  const char *text = std::getenv("GT4_FRAME_SKIP_FORCE");
+  const int pattern = text != nullptr ? std::atoi(text) : 0;
+  GSSetMaxPresentFps(0, 0);
+  if (pattern != 2 && pattern != 3) {
+    GSSetManualFrameSkip(0);
+    return;
+  }
+  // Present exactly one VSync in every `pattern` (GSRenderer::VSync, the manual frame skip). The first build used the
+  // wall-clock accumulator pacer instead; on this phone it let a late VSync land in the wrong pair and showed frame
+  // times of 17 to 47 ms around a correct 30 FPS average. Counting guest VSyncs keeps the cadence even whenever the game
+  // itself runs at full speed.
+  GSSetManualFrameSkip(static_cast<u32>(pattern - 1));
+  LogLine("present pacing: 1 of every %d guest VSyncs (GT4_FRAME_SKIP_FORCE=%d)", pattern, pattern);
+}
+
 void ApplyBaseSettings() {
+  ApplyPresentCap();
   // The Windows launcher's own values for the PCSX2 GS (docs/GS-SETTINGS.md), then the game's session file, then the
   // owner's extra lines.
   s_settings.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::OGL));

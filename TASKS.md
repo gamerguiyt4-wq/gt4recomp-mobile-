@@ -3945,3 +3945,13 @@ compatibility pin (executable, target, disc, renderer, settings); a disposable d
 an uninterrupted run at the same guest boundary; a coordinated capture boundary (EE, VU and GS workers fenced, GPU work finished,
 in-flight card and disc I/O settled); a CoreGS 2.0 logical state independent of Vulkan handles (the external GS process separate
 or excluded); then the launcher's save and resume flow. Effort is not measured. Starts only on the owner's word after 1.3.0.
+
+### Android: cheaper GS queue on the game thread and an even 30 FPS (community contribution, 2026-12-12)
+
+- Contributed from a community fork; the maintainer decides the task number and the default. Details and measurements:
+  `docs/journal/2026-12-12.md`.
+- Change: `android/armsx2gs/gt4gs_queue.{h,cpp}` (one buffer and one copy per GIF record, recycled buffers, no needless wake-ups) and
+  `gt4gs_host.cpp` (`ApplyPresentCap`: present one guest VSync in every N when `GT4_FRAME_SKIP_FORCE` is 2 or 3).
+- Acceptance: `android/armsx2gs/tests/gt4gs_queue_stress.cpp` passes on a Linux host, also under ThreadSanitizer and AddressSanitizer;
+  on a Galaxy A17 the speed went from about 80% to about 97% and the 30 FPS frame time stays near 33 ms.
+- State (2026-12-12): done and checked on one phone; not run on other devices.

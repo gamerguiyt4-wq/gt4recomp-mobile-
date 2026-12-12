@@ -109,6 +109,11 @@ class QueueSource final : public Source {
   };
 
   bool Push(std::uint16_t type, std::uint16_t flags, const void *payload, std::uint32_t bytes);
+  // Enqueues a job whose payload is already built (one allocation, one copy). Returns false at end of stream.
+  bool PushJob(Job &&job);
+  // Payload buffers are recycled so the EE thread does not allocate per record (and the GS thread does not free).
+  std::vector<std::uint8_t> TakeBuffer(std::size_t bytes);
+  void GiveBuffer(std::vector<std::uint8_t> &&buffer);
 
   std::string serial_;
   std::string error_;
@@ -125,6 +130,15 @@ class QueueSource final : public Source {
   bool end_of_stream_ = false;
   bool exited_ = false;
   Job current_;  // the record handed out by Next(), valid until Release()
+  // Wake-ups are skipped when nobody sleeps: both flags are only read and written under mutex_, set just before a
+  // wait and cleared right after it, so a waiter is never missed.
+  bool consumer_waiting_ = false;
+  bool producer_waiting_ = false;
+
+  std::mutex pool_mutex_;
+  std::vector<std::vector<std::uint8_t>> pool_;
+  static constexpr std::size_t kPoolBuffers = 64;
+  static constexpr std::size_t kPoolMaxBufferBytes = 1u << 20;
 
   std::uint64_t vsyncs_posted_ = 0;
   std::uint64_t vsyncs_done_ = 0;
