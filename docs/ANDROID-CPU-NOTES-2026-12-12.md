@@ -33,3 +33,28 @@ Labels: Confirmed = read in a log or the code; Hypothesis = needs a build and a 
 ## What I could not do
 
 Build or test anything inside `libgt4.so` (the translated game, the runtime and its private pinned library). Items 1 and 2 need that.
+
+## Rebuild feasibility test (2026-12-13, run locally by the phone owner with his own disc)
+
+Method: a second assistant on the owner's Windows PC followed `docs/EE-PRODUCER.md`; nothing derived from the game left that PC.
+Results are the assistant's report, summarized here; I did not run them.
+
+- **Confirmed (reported):** the disc matched every pin; the rebuilt ELF matched the pinned ELF byte for byte; the donor translator
+  built from public source; the producer generated the 328 frozen units with the frozen inventory hash; `ps2game.lib` was built and
+  its normalized COFF object inventory matched the qualified one. The library file hash differs from the production pin (archive
+  paths and timestamps, as `EE-PRODUCER.md` documents).
+- **The only blocker at that stage was the compiler version pin** (clang-cl 23.1.2 exactly; 23.1.7 is refused). The 23.1.2 compiler
+  had to be extracted from its MSI by hand and placed at the path `verify_toolchain` expects; no script or pin was edited.
+- **The Android build needs a different unit set.** `scripts/camera360_units.py v200` expects the *aspect-profile* units
+  (patched ELF plus the 1,105-entry accepted seed set), not the baseline 328. Its output also writes the
+  `*.camera360-units.json` that `configure-android.cmd` consumes. The chain is public:
+  `ee_producer.py prepare` -> `ee_entries.py prepare/generate --seed-set accepted` -> `aspect_elf_patch.py produce`
+  -> `camera360_units.py v200` (Likely; not run).
+- **Remaining blocker (Likely):** the intermediate `generate`/`produce` steps check the hash of the *frozen* `eerecomp.exe`, and compare
+  against inventories kept under `private/`. The translator we rebuilt reproduced the baseline units identically, which suggests it
+  is equivalent (Hypothesis for the aspect profile). Using it there needs the owner's agreement, because the frozen-source identity
+  check would no longer apply.
+- Still missing after that: the Windows-built CoreGS 2.0 shader C++, the runtime capsules (`prepare_*` scripts exist, exact
+  parameters are spread over `BUILD.md`), the VU0/VU1 generated tables (`gt4_vu_recomp`), the NDK and the SDL3 AAR.
+
+Question for the owner: can the frozen `eerecomp.exe` be shared, or may the rebuilt translator be used for the seeds and aspect steps?
