@@ -17,6 +17,7 @@
 #include "common/Timer.h"
 
 #include "GS.h"
+#include "PerformanceMetrics.h"
 #include "GS/Renderers/Common/GSDevice.h"
 #include "ImGui/ImGuiManager.h"
 
@@ -418,6 +419,13 @@ void DrawHud() {
     s_cpu.Update();
     s_reading.cpu_percent = s_cpu.percent;
     s_reading.gpu_percent = GpuBusyPercent();
+    if (s_reading.gpu_percent < 0.0) {
+      // Mali and others hide the driver's busy share from apps. Fall back to the GPU's own timestamp queries:
+      // GPU time spent per window divided by the window's wall time (the time the GPU worked on our frames).
+      PerformanceMetrics::WindowSnapshot window;
+      if (PerformanceMetrics::TryGetWindowSnapshot(&window) && window.has_gpu_timer)
+        s_reading.gpu_percent = std::min(100.0, static_cast<double>(window.gpu_usage));
+    }
     s_reading.memory_mb = MemoryMb();
     s_reading.video_memory_mb = -1.0;
     s_reading.refresh_hz = RefreshFromEnvironment();
