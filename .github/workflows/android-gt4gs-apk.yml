@@ -61,9 +61,27 @@ jobs:
       - name: Fetch libadrenotools (custom Vulkan driver loader, BSD-2-Clause)
         run: |
           set -euo pipefail
-          git clone --recursive --depth 1 https://github.com/bylaws/libadrenotools build/libadrenotools-src
-          echo "libadrenotools commit: $(git -C build/libadrenotools-src rev-parse HEAD)"
-          git -C build/libadrenotools-src submodule status
+          # ARMSX2 carries its own copy of libadrenotools (the one that works with its Mali driver pack); use that one when
+          # it can be fetched, and the upstream bylaws/libadrenotools otherwise. The two are compared in the log.
+          git clone --recursive --depth 1 https://github.com/bylaws/libadrenotools build/libadrenotools-bylaws
+          echo "bylaws/libadrenotools commit: $(git -C build/libadrenotools-bylaws rev-parse HEAD)"
+          ADR_DIR="$GITHUB_WORKSPACE/build/libadrenotools-bylaws"
+          if git clone --depth 1 --filter=blob:none --sparse https://github.com/moesuito/armsx2 build/armsx2-src; then
+            git -C build/armsx2-src sparse-checkout set platforms/android/app/src/main/cpp/3rdparty/adrenotools
+            OURS="build/armsx2-src/platforms/android/app/src/main/cpp/3rdparty/adrenotools"
+            if [ -f "$OURS/CMakeLists.txt" ]; then
+              echo "ARMSX2 commit: $(git -C build/armsx2-src rev-parse HEAD)"
+              echo "--- differences between ARMSX2's copy and bylaws/libadrenotools (names only)"
+              diff -rq "$OURS" build/libadrenotools-bylaws | grep -v "\.git" | head -40 || true
+              ADR_DIR="$GITHUB_WORKSPACE/$OURS"
+            else
+              echo "ARMSX2 has no 3rdparty/adrenotools at that path; using bylaws"
+            fi
+          else
+            echo "Could not fetch moesuito/armsx2; using bylaws"
+          fi
+          echo "ADRENOTOOLS_DIR=$ADR_DIR" >> "$GITHUB_ENV"
+          echo "Using libadrenotools from: $ADR_DIR"
 
       - name: Build libgt4gs.so
         run: |
@@ -73,7 +91,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
             -DUSE_VULKAN=ON -DUSE_OPENGL=ON -DENABLE_QT_UI=OFF -DENABLE_TESTS=OFF -DENABLE_GSRUNNER=OFF
             -DGT4GS_FRONTEND_DIR="$GITHUB_WORKSPACE/android/armsx2gs"
-            -DGT4GS_ADRENOTOOLS_DIR="$GITHUB_WORKSPACE/build/libadrenotools-src")
+            -DGT4GS_ADRENOTOOLS_DIR="$ADRENOTOOLS_DIR")
           # Pass 1: configure and build only the four hook libraries.
           cmake -S third_party/armsx2/platforms/android/app/src/main/cpp -B build/armsx2-core -G Ninja "${CORE_ARGS[@]}"
           cmake --build build/armsx2-core --target main_hook hook_impl file_redirect_hook gsl_alloc_hook -j "$(nproc)"
