@@ -6,6 +6,7 @@
 
 #include "GT4GSStreamHook.h"
 #include "GS/Renderers/Common/GSRenderer.h"
+#include "GS/Renderers/Common/GSPresentDiag.h"
 #include "GS/Renderers/Common/GSFieldShiftPolicy.h"
 #include "GS/Renderers/Common/GSInterlaceModePolicy.h"
 #include "GS/Renderers/Common/GSPresentationPolicy.h"
@@ -43,6 +44,8 @@
 #include <deque>
 #include <thread>
 #include <mutex>
+
+Gt4gsPresentDiag g_gt4gs_present_diag;
 
 static void DumpGSPrivRegs(const GSPrivRegSet& r, const std::string& filename);
 
@@ -1047,6 +1050,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	const bool fb_sprite_frame = (fb_sprite_blits > 0);
 
 	bool skip_frame = false;
+	bool diag_dup_skip = false, diag_manual_skip = false;
 	if (GSConfig.SkipDuplicateFrames)
 	{
 		bool is_unique_frame;
@@ -1067,6 +1071,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 		{
 			m_skipped_duplicate_frames++;
 			skip_frame = true;
+			diag_dup_skip = true;
 		}
 		else
 		{
@@ -1090,7 +1095,10 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			// Present 1 frame in every (manual_skip + 1).
 			m_manual_frameskip_phase = (m_manual_frameskip_phase + 1) % (manual_skip + 1);
 			if (m_manual_frameskip_phase != 0)
+			{
 				skip_frame = true;
+				diag_manual_skip = !diag_dup_skip;
+			}
 		}
 		else
 		{
@@ -1209,7 +1217,19 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	// Skip presentation when running uncapped while vsync is on. ShouldSkipPresentingFrame()
 	// consumes the present-throttle credit when it answers "present", so it belongs last in
 	// this disjunction and nowhere else in the function — see its declaration.
-	if (skip_frame || skip_blank || g_gs_device->ShouldSkipPresentingFrame())
+	// Same short-circuit order as before; the throttle query only runs when nothing else skipped the frame.
+	const bool diag_throttle_skip = !(skip_frame || skip_blank) && g_gs_device->ShouldSkipPresentingFrame();
+	g_gt4gs_present_diag.total.fetch_add(1, std::memory_order_relaxed);
+	if (skip_frame)
+		(diag_dup_skip ? g_gt4gs_present_diag.duplicate : (diag_manual_skip ? g_gt4gs_present_diag.manual : g_gt4gs_present_diag.cap))
+			.fetch_add(1, std::memory_order_relaxed);
+	else if (skip_blank)
+		g_gt4gs_present_diag.blank.fetch_add(1, std::memory_order_relaxed);
+	else if (diag_throttle_skip)
+		g_gt4gs_present_diag.throttle.fetch_add(1, std::memory_order_relaxed);
+	else
+		g_gt4gs_present_diag.presented.fetch_add(1, std::memory_order_relaxed);
+	if (skip_frame || skip_blank || diag_throttle_skip)
 	{
 		if (BeginPresentFrame(true))
 			EndPresentFrame();

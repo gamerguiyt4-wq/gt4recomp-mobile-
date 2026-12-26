@@ -32,6 +32,7 @@
 #include "gt4gs_host.h"
 #include "gt4gs_hud.h"
 #include "gt4gs_queue.h"
+#include "GS/Renderers/Common/GSPresentDiag.h"
 
 // The CPU provider object (defined at the end of this file; the VMManager hook names it at global scope).
 extern R5900cpu Gt4gsStreamCpu;
@@ -128,6 +129,8 @@ u64 s_bytes = 0;
 u64 s_readbacks = 0;
 u64 s_gif_bytes = 0;
 u64 s_report_frame = 0;
+u64 s_vsyncs_with_register_writes = 0;
+u64 s_diag_last_vsyncs = 0, s_diag_last_regs = 0, s_diag_last[7] = {};
 
 void PostError(proto::ErrorCode code, bool fatal, const std::string &text) {
   Console.Error("(gt4gs) %s%s", text.c_str(), fatal ? " (fatal)" : "");
@@ -159,6 +162,23 @@ void PostStats() {
                   PerformanceMetrics::GetGPUUsage(),
                   HudMode() == 0 ? "off" : (HudMode() == 1 ? "fps only" : "full"));
   s_report_frame = s_frame;
+  // Where do the frames go? Deltas since the previous line; the game thread's wait is per vsync.
+  const u64 now[7] = {g_gt4gs_present_diag.total.load(),     g_gt4gs_present_diag.presented.load(),
+                      g_gt4gs_present_diag.duplicate.load(), g_gt4gs_present_diag.manual.load(),
+                      g_gt4gs_present_diag.cap.load(),       g_gt4gs_present_diag.blank.load(),
+                      g_gt4gs_present_diag.throttle.load()};
+  const u64 vsyncs = s_frame - s_diag_last_vsyncs;
+  const double wait_ms = s_source != nullptr ? static_cast<double>(s_source->TakeVsyncWaitNs()) / 1.0e6 : 0.0;
+  Console.WriteLn("(gt4gs) diag: %llu vsyncs, %llu with GS register writes; GS saw %llu, presented %llu, skipped: duplicate %llu, "
+                  "manual %llu, cap %llu, blank %llu, throttle %llu; game thread waited %.3f ms/vsync for the GS",
+                  static_cast<unsigned long long>(vsyncs), static_cast<unsigned long long>(s_vsyncs_with_register_writes - s_diag_last_regs),
+                  static_cast<unsigned long long>(now[0] - s_diag_last[0]), static_cast<unsigned long long>(now[1] - s_diag_last[1]),
+                  static_cast<unsigned long long>(now[2] - s_diag_last[2]), static_cast<unsigned long long>(now[3] - s_diag_last[3]),
+                  static_cast<unsigned long long>(now[4] - s_diag_last[4]), static_cast<unsigned long long>(now[5] - s_diag_last[5]),
+                  static_cast<unsigned long long>(now[6] - s_diag_last[6]), wait_ms / static_cast<double>(std::max<u64>(1, vsyncs)));
+  s_diag_last_vsyncs = s_frame;
+  s_diag_last_regs = s_vsyncs_with_register_writes;
+  for (int i = 0; i < 7; ++i) s_diag_last[i] = now[i];
 }
 
 void Finish(int exit_code, bool post_exiting) {
@@ -270,6 +290,7 @@ bool DoVsync(const Record &record) {
     GSCSRr |= kCsrFieldBit;
   else
     GSCSRr &= ~kCsrFieldBit;
+  if (s_registers_written) ++s_vsyncs_with_register_writes;
   MTGS::PostVsyncStart(s_registers_written);
   s_registers_written = false;
   ++s_frame;

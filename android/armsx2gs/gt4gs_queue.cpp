@@ -124,10 +124,14 @@ void QueueSource::PushVsync(bool odd_field) {
 
   // Protocol 6.3: after posting VSYNC the producer waits while too many frames are in flight. It is the game's pacing
   // clock: the GS thread bumps vsyncs_done once the frame was handed to presentation.
+  const auto wait_started = std::chrono::steady_clock::now();
   std::unique_lock lock(mutex_);
   vsync_done_.wait(lock, [&] {
     return exited_ || end_of_stream_ || posted - vsyncs_done_ <= frames_in_flight_;
   });
+  vsync_wait_ns_.fetch_add(static_cast<std::uint64_t>(
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_started).count()),
+                           std::memory_order_relaxed);
 }
 
 bool QueueSource::PushReadFifo(std::uint8_t *data, std::uint32_t qwords) {

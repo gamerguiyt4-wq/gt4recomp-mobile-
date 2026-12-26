@@ -79,6 +79,8 @@ class QueueSource final : public Source {
   // --- producer side (the game's EE thread) ---
   void PushGif(int path, const void *data, std::uint32_t bytes);
   void PushPrivileged(std::uint32_t address, std::uint64_t value);
+  // Diagnostics: nanoseconds the game thread spent waiting for the GS thread inside PushVsync, since the last call.
+  std::uint64_t TakeVsyncWaitNs() { return vsync_wait_ns_.exchange(0, std::memory_order_relaxed); }
   void PushVsync(bool odd_field);  // waits for frames in flight, as the Windows transport does
   bool PushReadFifo(std::uint8_t *data, std::uint32_t qwords);  // blocks for the reply; false on timeout
   // Posts the read and returns its request id without waiting; 0 when it was not queued (round 8, flare table).
@@ -103,6 +105,7 @@ class QueueSource final : public Source {
   std::uint32_t state_bits() const { return state_bits_.load(std::memory_order_relaxed); }
 
  private:
+  std::atomic<std::uint64_t> vsync_wait_ns_{0};
   std::uint32_t frames_in_flight_ = kFramesInFlight;
   struct Job {
     std::uint16_t type = 0;
