@@ -13,9 +13,11 @@ jobs:
       - name: Look at the ARMSX2 sources
         run: |
           git clone --depth 1 https://github.com/moesuito/armsx2 src
-          cd src
-          echo "commit $(git rev-parse HEAD)"
-          echo "=== files mentioning malisx2 / custom driver (names)"
-          grep -rIl -i -E "malisx2|SetCustomDriverPath|adrenotools_open_libvulkan|ADRENOTOOLS_" . | grep -v "^./.git/" | head -40
-          echo "=== callers and Mali handling (lines)"
-          grep -rIn -i -E "malisx2|SetCustomDriverPath|adrenotools_open_libvulkan|ADRENOTOOLS_[A-Z_]+|hookLibDir|customDriver" --include=*.kt --include=*.java --include=*.cpp --include=*.h --include=*.json . | grep -v "^./pcsx2/GS/DriverReport" | head -80 | cut -c1-260
+          cd src/platforms/android
+          echo "=== native-lib.cpp around the JNI entry"
+          sed -n 805,860p app/src/main/cpp/native-lib.cpp | cut -c1-200
+          echo "=== Kotlin/Java: driver loading (lines)"
+          grep -rIn -i -E "hookLibDir|nativeLibraryDir|libraryName|meta\.json|setCustomDriverPath|useLegacyPackaging|extractNativeLibs" app/src/main --include=*.kt --include=*.java --include=*.xml --include=*.gradle* | head -40 | cut -c1-230
+          grep -rIn -E "useLegacyPackaging|extractNativeLibs" app/build.gradle* app/src/main/AndroidManifest.xml 2>/dev/null | cut -c1-200
+          echo "=== Mali handling in the loader"
+          grep -n -i -E "mali|malisx2" ../../pcsx2/GS/Renderers/Vulkan/VKLoader.cpp | head -20 | cut -c1-200
