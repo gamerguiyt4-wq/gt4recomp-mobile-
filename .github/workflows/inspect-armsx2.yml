@@ -1,0 +1,21 @@
+# Read-only diagnostic: prints how the ARMSX2 app loads a custom Vulkan driver (Mali included). Builds nothing.
+name: inspect-armsx2
+on:
+  push:
+    branches:
+      - exp/malisx2-driver-loader
+    paths:
+      - .github/workflows/inspect-armsx2.yml
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look at the ARMSX2 sources
+        run: |
+          git clone --depth 1 https://github.com/moesuito/armsx2 src
+          cd src
+          echo "commit $(git rev-parse HEAD)"
+          echo "=== files mentioning malisx2 / custom driver (names)"
+          grep -rIl -i -E "malisx2|SetCustomDriverPath|adrenotools_open_libvulkan|ADRENOTOOLS_" . | grep -v "^./.git/" | head -40
+          echo "=== callers and Mali handling (lines)"
+          grep -rIn -i -E "malisx2|SetCustomDriverPath|adrenotools_open_libvulkan|ADRENOTOOLS_[A-Z_]+|hookLibDir|customDriver" --include=*.kt --include=*.java --include=*.cpp --include=*.h --include=*.json . | grep -v "^./pcsx2/GS/DriverReport" | head -80 | cut -c1-260
