@@ -64,6 +64,8 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <sys/stat.h>
 #include <cstring>
@@ -706,12 +708,27 @@ void ApplyCustomGpuDriver() {
             driver_dir.c_str(), driver_count);
     return;
   }
-  const std::string hook_dir = Path::Combine(driver_dir, "hooks");
+  // The hook libraries must be loadable code, and the shared storage the data root lives on is mounted no-exec, so they go
+  // to the app's private internal folder instead (the driver itself is copied to memory by adrenotools, so it may stay
+  // on shared storage). The package name comes from the process name.
+  std::string package_name;
+  if (std::FILE *cmdline = std::fopen("/proc/self/cmdline", "rb")) {
+    char buffer[256] = {};
+    const size_t length = std::fread(buffer, 1, sizeof(buffer) - 1, cmdline);
+    std::fclose(cmdline);
+    package_name.assign(buffer, strnlen(buffer, length));
+  }
+  if (package_name.empty() || package_name.find('/') != std::string::npos) {
+    LogLine("custom gpu driver: could not tell the package name, using the system driver");
+    return;
+  }
+  const std::string hook_dir = "/data/data/" + package_name + "/code_cache/gt4gs-adrenotools-hooks";
   std::filesystem::create_directories(hook_dir, error);
+  if (error) LogLine("custom gpu driver: could not create %s: %s", hook_dir.c_str(), error.message().c_str());
   for (unsigned long index = 0; index < kGt4gsEmbeddedHookCount; ++index) {
     if (!WriteHookIfNeeded(hook_dir, kGt4gsEmbeddedHooks[index])) {
-      LogLine("custom gpu driver: could not write %s under %s, using the system driver",
-              kGt4gsEmbeddedHooks[index].name, hook_dir.c_str());
+      LogLine("custom gpu driver: could not write %s under %s (errno %d), using the system driver",
+              kGt4gsEmbeddedHooks[index].name, hook_dir.c_str(), errno);
       return;
     }
   }
