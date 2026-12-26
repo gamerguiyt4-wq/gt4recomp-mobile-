@@ -29,6 +29,17 @@
 #include <string>
 #include <vector>
 
+#include <chrono>
+#include <dirent.h>
+#include <map>
+#include <sstream>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <algorithm>
+#include <string>
 #include "gt4gs_host.h"
 #include "gt4gs_hud.h"
 #include "gt4gs_queue.h"
@@ -152,6 +163,70 @@ const char *ReadbackModeName() {
   return "unknown";
 }
 
+
+// Diagnostics: CPU use of every thread of this process since the previous report (from /proc/self/task), and the core
+// each one last ran on. Tells whether the game thread is computing or waiting for a core, and who shares its core.
+struct ThreadSample {
+  std::string name;
+  u64 ticks = 0;
+  int core = -1;
+};
+std::map<int, ThreadSample> s_thread_previous;
+std::chrono::steady_clock::time_point s_thread_report_time;
+
+void LogThreadUsage() {
+  const auto now = std::chrono::steady_clock::now();
+  const double wall_s = s_thread_report_time.time_since_epoch().count() == 0
+                            ? 0.0
+                            : std::chrono::duration<double>(now - s_thread_report_time).count();
+  s_thread_report_time = now;
+  const double ticks_per_second = static_cast<double>(sysconf(_SC_CLK_TCK));
+  struct Row { double cpu_percent; std::string text; };
+  std::vector<Row> rows;
+  std::map<int, ThreadSample> current;
+  if (DIR *dir = opendir("/proc/self/task")) {
+    while (const dirent *entry = readdir(dir)) {
+      const int tid = std::atoi(entry->d_name);
+      if (tid <= 0) continue;
+      char path[64];
+      std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+      std::FILE *file = std::fopen(path, "r");
+      if (file == nullptr) continue;
+      char line[1024] = {};
+      const bool ok = std::fgets(line, sizeof(line), file) != nullptr;
+      std::fclose(file);
+      if (!ok) continue;
+      const char *open = std::strchr(line, '(');
+      const char *close = std::strrchr(line, ')');
+      if (open == nullptr || close == nullptr || close < open) continue;
+      ThreadSample sample;
+      sample.name.assign(open + 1, close);
+      // Fields after ")": state is field 3; utime 14, stime 15, processor 39.
+      std::vector<std::string> fields;
+      std::istringstream rest(close + 1);
+      for (std::string field; rest >> field;) fields.push_back(field);
+      if (fields.size() < 37) continue;
+      sample.ticks = std::strtoull(fields[11].c_str(), nullptr, 10) + std::strtoull(fields[12].c_str(), nullptr, 10);
+      sample.core = std::atoi(fields[36].c_str());
+      const auto before = s_thread_previous.find(tid);
+      const double delta = before == s_thread_previous.end() ? 0.0 : static_cast<double>(sample.ticks - before->second.ticks);
+      if (wall_s > 0.0 && delta > 0.0) {
+        const double percent = 100.0 * (delta / ticks_per_second) / wall_s;
+        char text[96];
+        std::snprintf(text, sizeof(text), "%s/%d %.0f%% core %d", sample.name.c_str(), tid, percent, sample.core);
+        rows.push_back({percent, text});
+      }
+      current[tid] = sample;
+    }
+    closedir(dir);
+  }
+  s_thread_previous = std::move(current);
+  std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.cpu_percent > b.cpu_percent; });
+  std::string text;
+  for (size_t i = 0; i < rows.size() && i < 10; ++i) text += (i ? "; " : "") + rows[i].text;
+  Console.WriteLn("(gt4gs) threads (CPU %% of one core over %.1f s): %s", wall_s, text.c_str());
+}
+
 void PostStats() {
   const double frames = static_cast<double>(std::max<u64>(1, s_frame - s_report_frame));
   Console.WriteLn("(gt4gs) vsync %llu: stream %.0f bytes/frame; readbacks (%s) %llu; GS thread %.3f ms/frame (%.1f%%); GPU "
@@ -176,6 +251,7 @@ void PostStats() {
                   static_cast<unsigned long long>(now[2] - s_diag_last[2]), static_cast<unsigned long long>(now[3] - s_diag_last[3]),
                   static_cast<unsigned long long>(now[4] - s_diag_last[4]), static_cast<unsigned long long>(now[5] - s_diag_last[5]),
                   static_cast<unsigned long long>(now[6] - s_diag_last[6]), wait_ms / static_cast<double>(std::max<u64>(1, vsyncs)));
+  LogThreadUsage();
   s_diag_last_vsyncs = s_frame;
   s_diag_last_regs = s_vsyncs_with_register_writes;
   for (int i = 0; i < 7; ++i) s_diag_last[i] = now[i];
