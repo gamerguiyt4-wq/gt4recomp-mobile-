@@ -126,7 +126,7 @@ void QueueSource::PushVsync(bool odd_field) {
   // clock: the GS thread bumps vsyncs_done once the frame was handed to presentation.
   std::unique_lock lock(mutex_);
   vsync_done_.wait(lock, [&] {
-    return exited_ || end_of_stream_ || posted - vsyncs_done_ <= kFramesInFlight;
+    return exited_ || end_of_stream_ || posted - vsyncs_done_ <= frames_in_flight_;
   });
 }
 

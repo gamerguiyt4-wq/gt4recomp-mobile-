@@ -24,3 +24,6 @@ On track at 2x without the 30 FPS cap: about 55 FPS. Hypothesis: the gain comes 
 - GPU usage is not shown by the overlay (`n/a`), so no GPU-load comparison yet.
 - MaliSX2 needs the Arm kbase kernel driver, so other GPUs (Adreno, PowerVR) are not covered.
 - The hook libraries are built in CI from ARMSX2's vendored libadrenotools and embedded in `libgt4gs.so`.
+
+## Test knob
+`[GT4GS] FramesInFlight = N` in armsx2-gs.ini (default 2, 1..8) sets how many frames the game may run ahead of the GS thread. Experiment for the 1x car-selection gap vs original ARMSX2.

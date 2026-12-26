@@ -880,6 +880,12 @@ int gt4gs_start(const Gt4gsStartInfo *info) {
   }
 
   s_source = std::make_unique<QueueSource>(s_serial);
+  {
+    // Test knob: how many frames the game may run ahead of the GS thread (default 2, as on Windows).
+    const int frames = s_settings.GetIntValue("GT4GS", "FramesInFlight", static_cast<int>(QueueSource::kFramesInFlight));
+    s_source->SetFramesInFlight(static_cast<std::uint32_t>(frames < 1 ? 1 : frames));
+    Console.WriteLn("(gt4gs) frames in flight: %d (armsx2-gs.ini [GT4GS] FramesInFlight)", frames);
+  }
   SetStream(s_source.get(), s_renderer_name.c_str(), kVersion);
 
   gt4gs::host::SetNativeWindow(info->native_window, info->surface_width, info->surface_height);

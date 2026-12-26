@@ -62,12 +62,15 @@ class Source {
 // producer that finds it full waits; nothing is dropped or reordered.
 class QueueSource final : public Source {
  public:
-  static constexpr std::uint32_t kFramesInFlight = 2;
+  static constexpr std::uint32_t kFramesInFlight = 2;  // the default; see SetFramesInFlight
   static constexpr std::size_t kMaxQueuedBytes = 24u * 1024u * 1024u;
   static constexpr std::size_t kResponseCapacity = 4u * 1024u * 1024u + 64u * 1024u;
   static constexpr std::uint32_t kReadbackTimeoutMs = 5000;
 
   explicit QueueSource(std::string serial);
+  // Test knob (armsx2-gs.ini, [GT4GS] FramesInFlight): how many VSYNCs the game may run ahead of the GS thread.
+  // Call before the game starts posting. Clamped to 1..8.
+  void SetFramesInFlight(std::uint32_t frames) { frames_in_flight_ = frames < 1 ? 1 : (frames > 8 ? 8 : frames); }
   ~QueueSource() override;
 
   QueueSource(const QueueSource &) = delete;
@@ -100,6 +103,7 @@ class QueueSource final : public Source {
   std::uint32_t state_bits() const { return state_bits_.load(std::memory_order_relaxed); }
 
  private:
+  std::uint32_t frames_in_flight_ = kFramesInFlight;
   struct Job {
     std::uint16_t type = 0;
     std::uint16_t flags = 0;
