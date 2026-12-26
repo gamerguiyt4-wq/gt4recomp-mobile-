@@ -735,10 +735,36 @@ void ApplyCustomGpuDriver() {
       return;
     }
   }
-  LogLine("custom gpu driver: requesting %s from %s (hooks in %s)", driver_name.c_str(), driver_dir.c_str(),
+  // The driver itself is also opened from the app's internal folder: the shared storage it was put on is mounted no-exec,
+  // and a refused open makes the loader fall back to the system driver without saying so. A copy is made (again only
+  // when the size differs) next to the hooks.
+  const std::string internal_driver_dir = "/data/data/" + package_name + "/code_cache/gt4gs-gpu-driver";
+  std::filesystem::create_directories(internal_driver_dir, error);
+  const std::string source_driver = Path::Combine(driver_dir, driver_name);
+  const std::string internal_driver = Path::Combine(internal_driver_dir, driver_name);
+  const auto source_size = std::filesystem::file_size(source_driver, error);
+  if (error || source_size == 0) {
+    LogLine("custom gpu driver: cannot read %s, using the system driver", source_driver.c_str());
+    return;
+  }
+  std::error_code copy_error;
+  if (!std::filesystem::exists(internal_driver, copy_error) ||
+      std::filesystem::file_size(internal_driver, copy_error) != source_size) {
+    std::filesystem::copy_file(source_driver, internal_driver, std::filesystem::copy_options::overwrite_existing,
+                               copy_error);
+    if (copy_error) {
+      LogLine("custom gpu driver: could not copy the driver to %s: %s, using the system driver",
+              internal_driver.c_str(), copy_error.message().c_str());
+      return;
+    }
+    ::chmod(internal_driver.c_str(), 0700);
+    LogLine("custom gpu driver: copied %s (%llu bytes) to %s", driver_name.c_str(),
+            static_cast<unsigned long long>(source_size), internal_driver_dir.c_str());
+  }
+  LogLine("custom gpu driver: requesting %s from %s (hooks in %s)", driver_name.c_str(), internal_driver_dir.c_str(),
           hook_dir.c_str());
   // required = false: a refused driver falls back to the system loader, and the driver report says so.
-  Vulkan::SetCustomDriverPath(driver_dir.c_str(), driver_name.c_str(), "", hook_dir.c_str(), false);
+  Vulkan::SetCustomDriverPath(internal_driver_dir.c_str(), driver_name.c_str(), "", hook_dir.c_str(), false);
 }
 #else
 void ApplyCustomGpuDriver() {
