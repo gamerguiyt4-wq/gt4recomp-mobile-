@@ -75,6 +75,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __ANDROID__
+extern int g_android_affinity_mode;  // VMManager.cpp
+#endif
+
 using namespace gt4gs;
 
 namespace {
@@ -885,6 +889,14 @@ int gt4gs_start(const Gt4gsStartInfo *info) {
     const int frames = s_settings.GetIntValue("GT4GS", "FramesInFlight", static_cast<int>(QueueSource::kFramesInFlight));
     s_source->SetFramesInFlight(static_cast<std::uint32_t>(frames < 1 ? 1 : frames));
     Console.WriteLn("(gt4gs) frames in flight: %d (armsx2-gs.ini [GT4GS] FramesInFlight)", frames);
+  }
+  {
+    // Test knob: ARMSX2's Android thread placement. 0 = the scheduler decides, 7 = confine the emulator threads to the
+    // fastest cores (the default). See VMManager.cpp (g_android_affinity_mode).
+    const int mode = s_settings.GetIntValue("GT4GS", "AffinityMode", g_android_affinity_mode);
+    g_android_affinity_mode = (mode >= 0 && mode <= 7) ? mode : g_android_affinity_mode;
+    Console.WriteLn("(gt4gs) affinity mode: %d (armsx2-gs.ini [GT4GS] AffinityMode; 0 = scheduler decides, 7 = fast cores)",
+                    g_android_affinity_mode);
   }
   SetStream(s_source.get(), s_renderer_name.c_str(), kVersion);
 
