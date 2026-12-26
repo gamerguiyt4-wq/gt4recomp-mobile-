@@ -718,6 +718,9 @@ void ApplyCustomGpuDriver() {
     std::fclose(cmdline);
     package_name.assign(buffer, strnlen(buffer, length));
   }
+  // The game runs in a secondary process named "<package>:game"; the folder belongs to the package.
+  const size_t colon = package_name.find(':');
+  if (colon != std::string::npos) package_name.resize(colon);
   if (package_name.empty() || package_name.find('/') != std::string::npos) {
     LogLine("custom gpu driver: could not tell the package name, using the system driver");
     return;
