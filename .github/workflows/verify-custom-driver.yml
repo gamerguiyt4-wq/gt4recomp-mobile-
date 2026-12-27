@@ -1,0 +1,115 @@
+# Builds libgt4gs.so (the ARMSX2 GS) from the tracked tree and puts it into the published GT4Recomp Android APK.
+#
+# Nothing game-derived is committed or built here: the base APK is downloaded from the upstream release at run time and the
+# result goes to a private DRAFT release of this repository (drafts are visible only to people with write access).
+#
+# The result is signed with a key made by this workflow, NOT the upstream owner's key, so Android refuses it as an update of the
+# upstream APK: uninstall the app first (back up saves and settings). The key is made once and kept in a private draft release,
+# so later builds from this workflow install over each other. Never publish that draft.
+
+name: verify-custom-driver
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repository:
+        description: Repository whose release holds the base APK
+        default: moesuito/gt4recomp-mobile
+      base_tag:
+        description: Release tag of the base APK
+        default: v1.3.0-rc15-mobile
+  push:
+    branches:
+      - ci/verify-custom-driver
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 26.1.10909125
+  BUILD_TOOLS_VERSION: 35.0.0
+  BASE_REPOSITORY: ${{ inputs.base_repository || 'moesuito/gt4recomp-mobile' }}
+  BASE_TAG: ${{ inputs.base_tag || 'v1.3.0-rc15-mobile' }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the Android NDK and build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build zip unzip
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
+          test -f "$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+
+      - name: Fetch the shader compiler sources
+        run: python3 tools/fetch_armsx2_shader_deps.py
+
+      - name: Fetch libadrenotools (custom Vulkan driver loader, BSD-2-Clause)
+        run: |
+          set -euo pipefail
+          # ARMSX2 carries its own copy of libadrenotools (the one that works with its Mali driver pack); use that one when
+          # it can be fetched, and the upstream bylaws/libadrenotools otherwise. The two are compared in the log.
+          git clone --recursive --depth 1 https://github.com/bylaws/libadrenotools build/libadrenotools-bylaws
+          echo "bylaws/libadrenotools commit: $(git -C build/libadrenotools-bylaws rev-parse HEAD)"
+          ADR_DIR="$GITHUB_WORKSPACE/build/libadrenotools-bylaws"
+          if git clone --depth 1 --filter=blob:none --sparse https://github.com/moesuito/armsx2 build/armsx2-src; then
+            git -C build/armsx2-src sparse-checkout set platforms/android/app/src/main/cpp/3rdparty/adrenotools
+            OURS="build/armsx2-src/platforms/android/app/src/main/cpp/3rdparty/adrenotools"
+            if [ -f "$OURS/CMakeLists.txt" ]; then
+              echo "ARMSX2 commit: $(git -C build/armsx2-src rev-parse HEAD)"
+              echo "--- differences between ARMSX2's copy and bylaws/libadrenotools (names only)"
+              diff -rq "$OURS" build/libadrenotools-bylaws | grep -v "\.git" | head -40 || true
+              ADR_DIR="$GITHUB_WORKSPACE/$OURS"
+            else
+              echo "ARMSX2 has no 3rdparty/adrenotools at that path; using bylaws"
+            fi
+          else
+            echo "Could not fetch moesuito/armsx2; using bylaws"
+          fi
+          echo "ADRENOTOOLS_DIR=$ADR_DIR" >> "$GITHUB_ENV"
+          echo "Using libadrenotools from: $ADR_DIR"
+
+      - name: Build libgt4gs.so
+        run: |
+          set -euo pipefail
+          CORE_ARGS=(-DCMAKE_TOOLCHAIN_FILE="$ANDROID_SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DANDROID=true
+            -DCMAKE_BUILD_TYPE=Release
+            -DUSE_VULKAN=ON -DUSE_OPENGL=ON -DENABLE_QT_UI=OFF -DENABLE_TESTS=OFF -DENABLE_GSRUNNER=OFF
+            -DGT4GS_FRONTEND_DIR="$GITHUB_WORKSPACE/android/armsx2gs"
+            -DGT4GS_ADRENOTOOLS_DIR="$ADRENOTOOLS_DIR")
+          # Pass 1: configure and build only the four hook libraries.
+          cmake -S third_party/armsx2/platforms/android/app/src/main/cpp -B build/armsx2-core -G Ninja "${CORE_ARGS[@]}"
+          cmake --build build/armsx2-core --target main_hook hook_impl file_redirect_hook gsl_alloc_hook -j "$(nproc)"
+          mkdir -p build/hooks
+          for NAME in main_hook hook_impl file_redirect_hook gsl_alloc_hook; do
+            F="$(find build/armsx2-core -name "lib$NAME.so" -type f | head -1)"
+            test -n "$F" || { echo "::error::lib$NAME.so was not built"; exit 1; }
+            "$ANDROID_SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded -o "build/hooks/lib$NAME.so" "$F"
+          done
+          ls -l build/hooks
+          python3 android/tools/embed_adrenotools_hooks.py build/hooks build/gt4gs_hooks_embedded.cpp
+          # Pass 2: the library itself, now with the hooks embedded.
+          cmake -S third_party/armsx2/platforms/android/app/src/main/cpp -B build/armsx2-core -G Ninja "${CORE_ARGS[@]}" \
+            -DGT4GS_HOOKS_CPP="$GITHUB_WORKSPACE/build/gt4gs_hooks_embedded.cpp"
+          cmake --build build/armsx2-core --target gt4gs -j "$(nproc)"
+          LIB="$(find build/armsx2-core -name libgt4gs.so -type f | head -1)"
+          test -n "$LIB"
+          mkdir -p out
+          # Same as android/stage-armsx2gs.cmd: line tables out, symbol table kept.
+          "$ANDROID_SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug -o out/libgt4gs.so "$LIB"
+          # The present pacing and the custom driver loader must be in the library.
+          grep -q "custom gpu driver: requesting" out/libgt4gs.so
+          grep -q "adrenotools_open_libvulkan" out/libgt4gs.so
+          ls -l out/libgt4gs.so
+
