@@ -42,6 +42,15 @@ include(SearchForStuff)
 get_git_version_info()
 write_svnrev_h()
 
+# Optional custom Vulkan driver loading: libadrenotools (BSD-2-Clause) is checked out by the builder and passed in here.
+# With it, ARMSX2's own VKLoader splice (ARMSX2_USE_ADRENOTOOLS) can open a user-supplied
+# driver such as MaliSX2. Without it the build is as before. It must be added BEFORE pcsx2/, which links the target.
+set(GT4GS_ADRENOTOOLS_DIR "" CACHE PATH "libadrenotools checkout (with its lib/linkernsbypass submodule); empty = off")
+if(GT4GS_ADRENOTOOLS_DIR)
+  set(ARMSX2_USE_ADRENOTOOLS ON CACHE BOOL "" FORCE)
+  add_subdirectory("${GT4GS_ADRENOTOOLS_DIR}" "${CMAKE_BINARY_DIR}/libadrenotools")
+endif()
+
 add_subdirectory("${ARMSX2_ROOT}/common" "${CMAKE_BINARY_DIR}/common")
 add_subdirectory("${ARMSX2_ROOT}/3rdparty/libretro" "${CMAKE_BINARY_DIR}/3rdparty/libretro")
 add_subdirectory("${ARMSX2_ROOT}/pcsx2" "${CMAKE_BINARY_DIR}/pcsx2")

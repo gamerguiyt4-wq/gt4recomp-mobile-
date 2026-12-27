@@ -3945,3 +3945,7 @@ compatibility pin (executable, target, disc, renderer, settings); a disposable d
 an uninterrupted run at the same guest boundary; a coordinated capture boundary (EE, VU and GS workers fenced, GPU work finished,
 in-flight card and disc I/O settled); a CoreGS 2.0 logical state independent of Vulkan handles (the external GS process separate
 or excluded); then the launcher's save and resume flow. Effort is not measured. Starts only on the owner's word after 1.3.0.
+
+### TASK (unnumbered, fork contribution): Android optional custom Vulkan driver
+
+State (2026-12-27): proposed from a fork on `feat/android-custom-gpu-driver`; maintainer review and number pending. See docs/ANDROID-CUSTOM-GPU-DRIVER.md.
